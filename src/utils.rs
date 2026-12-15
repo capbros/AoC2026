@@ -27,7 +27,7 @@ pub fn run_wrapper<>(
     println!("Solution for part 1:\n{}", sol.solve1(&input).unwrap_or_else(|e| {
         e.to_string()
     }));
-    println!("Solution for part 1:\n{}", sol.solve2(&input).unwrap_or_else(|e| {
+    println!("Solution for part 2:\n{}", sol.solve2(&input).unwrap_or_else(|e| {
         e.to_string()
     }));
     Ok(())
