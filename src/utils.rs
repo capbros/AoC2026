@@ -4,6 +4,10 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+pub fn custom_not_implemented<T>() -> Result<T, Box<dyn Error>> {
+    Err("Not implemented".into())
+}
+
 pub trait DaySolution {
     fn solve1(&self, input: &str) -> Result<String, Box<dyn Error>>;
     fn solve2(&self, input: &str) -> Result<String, Box<dyn Error>>;
