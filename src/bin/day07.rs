@@ -14,7 +14,7 @@ enum InstructionEnum {
     Between { id1: String, id2: String },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct LinearCoord {
     x: Linear,
     y: Linear,
@@ -49,10 +49,10 @@ impl LinearCoord {
         }
     }
 
-    fn unknown() -> LinearCoord {
+    fn from_var(var: usize) -> LinearCoord {
         LinearCoord {
-            x: Linear::unknown(),
-            y: Linear::unknown(),
+            x: Linear::from_var(var),
+            y: Linear::from_var(var),
         }
     }
 }
@@ -97,21 +97,6 @@ struct Descriptor {
     instructions: Vec<usize>,
 }
 
-#[derive(Clone)]
-struct LinearDescriptor {
-    c: Option<LinearCoord>,
-    instructions: Vec<usize>,
-}
-
-impl LinearDescriptor {
-    fn from(dx: &Descriptor) -> LinearDescriptor {
-        LinearDescriptor {
-            c: dx.c.map(|x| LinearCoord::from(&x)),
-            instructions: dx.instructions.clone(),
-        }
-    }
-}
-
 fn resolve_instruction(
     instr: &Instruction,
     get_pos: impl Fn(&str) -> Option<Coord>,
@@ -134,10 +119,10 @@ fn resolve_instruction(
     }
 }
 
-fn resolve_instruction_linear(
+fn resolve_instruction_linear<'a>(
     instr: &Instruction,
-    get_pos: impl Fn(&str) -> Option<LinearCoord>,
-) -> (Option<(&String, LinearCoord)>, Option<i64>, Option<i64>) {
+    get_pos: impl Fn(&str) -> &'a Option<LinearCoord>,
+) -> (Option<(&String, LinearCoord)>, Option<Term>, Option<Term>) {
     match &instr.instr {
         InstructionEnum::From { dc, id } => {
             let dc = LinearCoord::from(dc);
@@ -184,65 +169,112 @@ fn collect_involved_ids(instr: &Instruction) -> Vec<&String> {
 }
 
 #[derive(Debug, Clone, Copy)]
+struct Term {
+    x: usize,
+    c: i64,
+}
+
+#[derive(Debug, Clone)]
 struct Linear {
-    a: i64,
+    terms: Vec<Term>,
     b: i64,
-    d: i64,
+    d: u32,
 }
 
 impl Linear {
     fn from(n: i64) -> Self {
-        Self { a: 0, b: n, d: 0 }
+        Self {
+            terms: Vec::new(),
+            b: n,
+            d: 0,
+        }
     }
 
-    fn unknown() -> Self {
-        Self { a: 1, b: 0, d: 0 }
+    fn from_var(var: usize) -> Self {
+        Self {
+            terms: vec![Term { x: var, c: 1 }],
+            b: 0,
+            d: 0,
+        }
     }
 
     fn normalize(&mut self) -> &Self {
-        let mut diff = 0;
-        for i in (1..=self.d).rev() {
-            let mask = ((1 as i64) << i) - 1;
-            if self.a & mask == 0 && self.b & mask == 0 {
-                diff = i;
-                break;
+        let mut i = 0;
+        // Remove redundant terms
+        while i < self.terms.len() {
+            if self.terms[i].c == 0 {
+                self.terms.swap_remove(i);
+            } else {
+                i += 1;
             }
         }
-        if diff > 0 {
+        let diff = self
+            .terms
+            .iter()
+            .map(|x| x.c.trailing_zeros())
+            .min()
+            .map(|m| m.min(self.b.trailing_zeros()).min(self.d));
+        if let Some(diff) = diff
+            && diff > 0
+        {
             self.d -= diff;
-            self.a >>= diff;
             self.b >>= diff;
+            for x in &mut self.terms {
+                x.c >>= diff
+            }
         }
         self
     }
 
     fn add(&self, other: &Self) -> Self {
-        let mut res = if self.d > other.d {
-            let diff = self.d - other.d;
-            Self {
-                a: self.a + (other.a << diff),
-                b: self.b + (other.b << diff),
-                d: self.d,
-            }
+        let mut res;
+        let diff;
+        let source;
+        if self.d > other.d {
+            diff = self.d - other.d;
+            res = self.clone();
+            source = other;
         } else {
-            let diff = other.d - self.d;
-            Self {
-                a: other.a + (self.a << diff),
-                b: other.b + (self.b << diff),
-                d: other.d,
-            }
+            diff = other.d - self.d;
+            res = other.clone();
+            source = self;
         };
+        for t in &source.terms {
+            let x = t.x;
+            let c = t.c;
+            let target = &mut res.terms;
+            if let Some(old_pos) = target.iter().position(|t| t.x == x) {
+                target[old_pos].c += c << diff;
+            } else {
+                target.push(Term {
+                    x: t.x,
+                    c: t.c << diff,
+                });
+            }
+        }
+        res.b += source.b << diff;
         res.normalize();
         res
     }
 
+    fn rev(&self) -> Self {
+        Self {
+            terms: self
+                .terms
+                .iter()
+                .map(|x| {
+                    let mut n = x.clone();
+                    n.c *= -1;
+                    n
+                })
+                .collect(),
+            b: -self.b,
+            d: self.d,
+        }
+    }
+
     fn sub(&self, other: &Self) -> Self {
-        let flipped_other = Self {
-            a: -other.a,
-            b: -other.b,
-            d: other.d,
-        };
-        self.add(&flipped_other)
+        self.add(&other.rev())
     }
 
     fn between(&self, other: &Self) -> Self {
@@ -252,16 +284,41 @@ impl Linear {
         res
     }
 
-    fn solve(&self, other: &Linear) -> Option<i64> {
+    fn solve(&self, other: &Linear) -> Option<Term> {
         let diff = self.sub(other);
-        if diff.a * diff.b != 0 {
-            println!("Called solve for different equations sides");
+        if diff.terms.len() == 1 {
+            let t = diff.terms.last().unwrap();
+            if t.c != 0 && diff.b % t.c == 0 {
+                return Some(Term {
+                    x: t.x,
+                    c: -diff.b / t.c,
+                });
+            }
         }
-        if diff.a != 0 && diff.b % diff.a == 0 {
-            Some(-diff.b / diff.a)
+        None
+    }
+
+    fn eval(&self) -> Option<i64> {
+        if self.terms.is_empty() {
+            Some(self.b >> self.d)
         } else {
             None
         }
+    }
+
+    fn subst(&mut self, var: usize, value: i64) -> bool {
+        let mut res = false;
+        for i in 0..self.terms.len() {
+            let cur = &mut self.terms[i];
+            if cur.x == var {
+                res = true;
+                self.b += value * cur.c;
+                self.terms.swap_remove(i);
+                break;
+            }
+        }
+        self.normalize();
+        res
     }
 }
 
@@ -315,7 +372,7 @@ impl Day07 {
             .collect())
     }
 
-    fn init(instructions: &Vec<Instruction>) -> (HashMap<String, usize>, Vec<Descriptor>) {
+    fn init<'a>(instructions: &'a Vec<Instruction>) -> (HashMap<String, usize>, Vec<Descriptor>) {
         let mut dxs = Vec::new();
         let mut id_map = HashMap::new();
         let get_or_add =
@@ -359,8 +416,8 @@ impl Day07 {
         while !to_visit.is_empty() {
             let head = to_visit.pop_front().unwrap();
             for i in 0..dxs[head].instructions.len() {
-                let instr_i = dxs[head].instructions[i];
-                let solved = resolve_instruction(&instructions[instr_i], |id| dxs[id_map[id]].c);
+                let instr = dxs[head].instructions[i];
+                let solved = resolve_instruction(&instructions[instr], |id| dxs[id_map[id]].c);
                 if let Some((id, c)) = solved {
                     let index = id_map[id];
                     to_visit.push_back(index);
@@ -368,81 +425,76 @@ impl Day07 {
                 }
             }
         }
-        /* for instr in instructions.iter() {
-            if resolve_instruction(&instr, |x| dxs[id_map[x]].c).is_some() {
-                return Err("After the loop there are solvable rules".into());
-            }
-            let ids = collect_involved_ids(instr)
-                .iter()
-                .filter(|id| dxs[id_map[**id]].c.is_none())
-                .count();
-            if ids == 2 {
-                println!("{:?}", instr);
-                println!("Unknowns {ids}");
-            }
-        } */
         let target_index = id_map[&target];
         if let Some(c) = dxs[target_index].c {
             return Ok(c);
         }
-        let dxs: Vec<_> = dxs
-            .into_iter()
-            .map(|x| LinearDescriptor::from(&x))
+        let mut positions: Vec<_> = dxs
+            .iter()
+            .map(|d| d.c.map(|c| LinearCoord::from(&c)))
             .collect();
-        for unknown in 0..dxs.len() {
-            if dxs[unknown].c.is_some() {
+        for i in 0..dxs.len() {
+            if positions[i].is_some() {
                 continue;
             }
-            let mut cur_dxs = dxs.clone();
-            cur_dxs[unknown].c = Some(LinearCoord::unknown());
-            to_visit.push_back(unknown);
-            let (mut resx, mut resy) = (None, None);
-            while !to_visit.is_empty() {
-                let head = to_visit.pop_front().unwrap();
-                for i in 0..cur_dxs[head].instructions.len() {
-                    let instr_i = cur_dxs[head].instructions[i];
-                    let res = resolve_instruction_linear(&instructions[instr_i], |id| {
-                        cur_dxs[id_map[id]].c
-                    });
-                    let (solved, target_x, target_y) = res;
-                    if let Some((id, c)) = solved {
-                        let index = id_map[id];
-                        to_visit.push_back(index);
-                        cur_dxs[index].c = Some(c);
-                    } else {
-                        if resx.is_none() {
-                            resx = target_x
-                        };
-                        if resy.is_none() {
-                            resy = target_y
-                        };
+            positions[i] = Some(LinearCoord::from_var(i));
+            to_visit.push_back(i);
+            let mut to_update: VecDeque<usize> = VecDeque::new();
+            while !to_visit.is_empty() || !to_update.is_empty() {
+                if !to_update.is_empty() {
+                    let head = to_update.pop_front().unwrap();
+                    let sub = positions[head].as_ref().unwrap();
+                    let sub_x = sub.x.eval();
+                    let sub_y = sub.y.eval();
+                    for (index, pos) in &mut positions.iter_mut().enumerate() {
+                        if let Some(pos) = pos {
+                            let mut updated = false;
+                            if let Some(sub_x) = sub_x {
+                                updated |= pos.x.subst(head, sub_x);
+                            }
+                            if let Some(sub_y) = sub_y {
+                                updated |= pos.y.subst(head, sub_y);
+                            }
+                            if updated {
+                                to_update.push_back(index);
+                            }
+                        }
+                    }
+                } else if !to_visit.is_empty() {
+                    let head = to_visit.pop_front().unwrap();
+                    for i in 0..dxs[head].instructions.len() {
+                        let instr = dxs[head].instructions[i];
+                        let (solved, tx, ty) =
+                            resolve_instruction_linear(&instructions[instr], |id| {
+                                &positions[id_map[id]]
+                            });
+                        if let Some((id, c)) = solved {
+                            let index = id_map[id];
+                            to_visit.push_back(index);
+                            positions[index] = Some(c);
+                        }
+                        if let Some(tx) = tx {
+                            to_update.push_back(tx.x);
+                            positions[tx.x].as_mut().unwrap().x = Linear::from(tx.c);
+                        }
+                        if let Some(ty) = ty {
+                            to_update.push_back(ty.x);
+                            positions[ty.x].as_mut().unwrap().y = Linear::from(ty.c);
+                        }
                     }
                 }
             }
-            for instr in &instructions {
-                let (_, x, y) = resolve_instruction_linear(instr, |id| cur_dxs[id_map[id]].c);
-                if resx.is_none() {
-                    resx = x
-                };
-                if resy.is_none() {
-                    resy = y
-                };
-            }
-            let zero_entries = cur_dxs.iter().filter(|d| d.c.is_none()).count();
-            if let (Some(x), Some(y), Some(target_c)) = (resx, resy, cur_dxs[target_index].c) {
-                return Ok(Coord {
-                    x: (x * target_c.x.a + target_c.x.b) >> target_c.x.d,
-                    y: (y * target_c.y.a + target_c.y.b) >> target_c.y.d,
-                });
-            } else if cur_dxs[target_index].c.is_some() {
-                println!("X was reached, but unknown not solved");
-                println!("Unsolved nodes: {zero_entries}");
-            } else if resx.is_some() || resy.is_some() {
-                println!("Found unknown {:?}, {:?}, but X not reached", resx, resy);
-                println!("Unsolved nodes: {zero_entries}");
-            }
         }
-        Err("X not found".into())
+        let count = positions.iter().filter(|c| c.is_none()).count();
+        println!("{count} unsolved nodes");
+        
+        if let Some(c) = &positions[target_index]
+            && let (Some(x), Some(y)) = (c.x.eval(), c.y.eval())
+        {
+            Ok(Coord { x, y })
+        } else {
+            Err("X not found".into())
+        }
     }
 
     fn unwrapped_solve_1(&self, input: &str) -> Result<Coord, Box<dyn Error>> {
@@ -518,6 +570,19 @@ B is at 10,10
         assert_matches!(
             SOLVER.unwrapped_solve(EXAMPLE_3, "X".into()),
             Ok(Coord { x: 12, y: 10 })
+        )
+    }
+
+    static EXAMPLE_4: &str = "X is +2,+2 from B
+C is at +5,+5
+C is between X and B
+";
+
+    #[test]
+    fn example_4() {
+        assert_matches!(
+            SOLVER.unwrapped_solve(EXAMPLE_4, "X".into()),
+            Ok(Coord { x: 6, y: 6 })
         )
     }
 }
