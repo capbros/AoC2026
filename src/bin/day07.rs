@@ -3,7 +3,7 @@ use std::{
     error::Error,
 };
 
-use aoc2026::utils::{DaySolution, run_wrapper};
+use aoc2026::utils::{DaySolution, gcd_std, run_wrapper};
 
 struct Day07;
 
@@ -14,53 +14,16 @@ enum InstructionEnum {
     Between { id1: String, id2: String },
 }
 
-#[derive(Clone, Debug)]
-struct LinearCoord {
-    x: Linear,
-    y: Linear,
-}
-
-impl LinearCoord {
-    fn add(&self, other: &LinearCoord) -> LinearCoord {
-        LinearCoord {
-            x: self.x.add(&other.x),
-            y: self.y.add(&other.y),
-        }
-    }
-
-    fn sub(&self, other: &LinearCoord) -> LinearCoord {
-        LinearCoord {
-            x: self.x.sub(&other.x),
-            y: self.y.sub(&other.y),
-        }
-    }
-
-    fn between(&self, other: &LinearCoord) -> LinearCoord {
-        LinearCoord {
-            x: self.x.between(&other.x),
-            y: self.y.between(&other.y),
-        }
-    }
-
-    fn from(other: &Coord) -> LinearCoord {
-        LinearCoord {
-            x: Linear::from(other.x),
-            y: Linear::from(other.y),
-        }
-    }
-
-    fn from_var(var: usize) -> LinearCoord {
-        LinearCoord {
-            x: Linear::from_var(var),
-            y: Linear::from_var(var),
-        }
-    }
+#[derive(Debug)]
+struct Instruction {
+    id: String,
+    instr: InstructionEnum,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Coord {
-    x: i64,
-    y: i64,
+    x: i128,
+    y: i128,
 }
 
 impl Coord {
@@ -85,13 +48,6 @@ impl Coord {
         }
     }
 }
-
-#[derive(Debug)]
-struct Instruction {
-    id: String,
-    instr: InstructionEnum,
-}
-
 struct Descriptor {
     c: Option<Coord>,
     instructions: Vec<usize>,
@@ -119,40 +75,6 @@ fn resolve_instruction(
     }
 }
 
-fn resolve_instruction_linear<'a>(
-    instr: &Instruction,
-    get_pos: impl Fn(&str) -> &'a Option<LinearCoord>,
-) -> (Option<(&String, LinearCoord)>, Option<Term>, Option<Term>) {
-    match &instr.instr {
-        InstructionEnum::From { dc, id } => {
-            let dc = LinearCoord::from(dc);
-            match (get_pos(&instr.id), get_pos(id)) {
-                (Some(c), None) => (Some((id, c.sub(&dc))), None, None),
-                (None, Some(c)) => (Some((&instr.id, c.add(&dc))), None, None),
-                (Some(c1), Some(c2)) => {
-                    let c2 = c2.add(&dc);
-                    (None, c1.x.solve(&c2.x), c1.y.solve(&c2.y))
-                }
-                _ => (None, None, None),
-            }
-        }
-        InstructionEnum::Between { id1, id2 } => {
-            match (get_pos(&instr.id), get_pos(id1), get_pos(id2)) {
-                (None, Some(c1), Some(c2)) => (Some((&instr.id, c1.between(&c2))), None, None),
-                (Some(c), None, Some(rc)) => (Some((id1, c.add(&c.sub(&rc)))), None, None),
-                (Some(c), Some(rc), None) => (Some((id2, c.add(&c.sub(&rc)))), None, None),
-                (Some(c1), Some(rc1), Some(rc2)) => {
-                    let c1 = c1.add(&c1);
-                    let c2 = rc1.add(&rc2);
-                    (None, c1.x.solve(&c2.x), c1.y.solve(&c2.y))
-                }
-                _ => (None, None, None),
-            }
-        }
-        _ => (None, None, None),
-    }
-}
-
 fn collect_involved_ids(instr: &Instruction) -> Vec<&String> {
     let mut res = vec![&instr.id];
     match &instr.instr {
@@ -171,22 +93,22 @@ fn collect_involved_ids(instr: &Instruction) -> Vec<&String> {
 #[derive(Debug, Clone, Copy)]
 struct Term {
     x: usize,
-    c: i64,
+    c: i128,
 }
 
 #[derive(Debug, Clone)]
 struct Linear {
     terms: Vec<Term>,
-    b: i64,
-    d: u32,
+    b: i128,
+    d: i128,
 }
 
 impl Linear {
-    fn from(n: i64) -> Self {
+    fn from(n: i128) -> Self {
         Self {
             terms: Vec::new(),
             b: n,
-            d: 0,
+            d: 1,
         }
     }
 
@@ -194,7 +116,7 @@ impl Linear {
         Self {
             terms: vec![Term { x: var, c: 1 }],
             b: 0,
-            d: 0,
+            d: 1,
         }
     }
 
@@ -208,51 +130,49 @@ impl Linear {
                 i += 1;
             }
         }
-        let diff = self
+        let div = self
             .terms
             .iter()
-            .map(|x| x.c.trailing_zeros())
-            .min()
-            .map(|m| m.min(self.b.trailing_zeros()).min(self.d));
-        if let Some(diff) = diff
-            && diff > 0
+            .fold(None, |acc, t| acc.map(|x| gcd_std(t.c, x)).or(Some(t.c)));
+        let div = div.map(|x| gcd_std(x, self.b)).map(|x| gcd_std(x, self.d));
+        if let Some(div) = div
+            && div > 0
         {
-            self.d -= diff;
-            self.b >>= diff;
+            self.d /= div;
+            debug_assert!(self.d != 0);
+            self.b /= div;
             for x in &mut self.terms {
-                x.c >>= diff
+                x.c /= div;
             }
         }
+        debug_assert!(!self.terms.iter().any(|t| t.c == 0));
         self
     }
 
     fn add(&self, other: &Self) -> Self {
-        let mut res;
-        let diff;
-        let source;
-        if self.d > other.d {
-            diff = self.d - other.d;
-            res = self.clone();
-            source = other;
-        } else {
-            diff = other.d - self.d;
-            res = other.clone();
-            source = self;
-        };
-        for t in &source.terms {
-            let x = t.x;
-            let c = t.c;
-            let target = &mut res.terms;
-            if let Some(old_pos) = target.iter().position(|t| t.x == x) {
-                target[old_pos].c += c << diff;
+        let d = (self.d * other.d) / gcd_std(self.d, other.d);
+        let scale_self = d / self.d;
+        let scale_other = d / other.d;
+        let mut terms: Vec<Term> = self
+            .terms
+            .iter()
+            .map(|x| {
+                let mut res = x.clone();
+                res.c *= scale_self;
+                res
+            })
+            .collect();
+        let b = self.b * scale_self + other.b * scale_other;
+        for t in &other.terms {
+            let scaled = t.c * scale_other;
+            let target = &mut terms;
+            if let Some(old_pos) = target.iter().position(|s| s.x == t.x) {
+                target[old_pos].c += scaled;
             } else {
-                target.push(Term {
-                    x: t.x,
-                    c: t.c << diff,
-                });
+                target.push(Term { x: t.x, c: scaled });
             }
         }
-        res.b += source.b << diff;
+        let mut res = Linear { terms, b, d };
         res.normalize();
         res
     }
@@ -277,48 +197,104 @@ impl Linear {
         self.add(&other.rev())
     }
 
-    fn between(&self, other: &Self) -> Self {
-        let mut res = self.add(other);
-        res.d += 1;
+    fn scale(&self, mut scale: i128) -> Self {
+        // debug_assert!(scale != 0);
+        let mut res = self.clone();
+        if scale < 0 {
+            scale *= -1;
+            res = res.rev();
+        }
+        res.terms.iter_mut().for_each(|x| {
+            x.c *= scale;
+        });
+        res.b *= scale;
         res.normalize();
         res
     }
 
-    fn solve(&self, other: &Linear) -> Option<Term> {
-        let diff = self.sub(other);
-        if diff.terms.len() == 1 {
-            let t = diff.terms.last().unwrap();
-            if t.c != 0 && diff.b % t.c == 0 {
-                return Some(Term {
-                    x: t.x,
-                    c: -diff.b / t.c,
-                });
+    fn div(&self, mut scale: i128) -> Self {
+        let mut res = self.clone();
+        if scale < 0 {
+            scale *= -1;
+            res = res.rev();
+        }
+        debug_assert!(scale != 0);
+        res.d *= scale;
+        res.normalize();
+        res
+    }
+
+    fn solve(&self) -> Option<(usize, i128)> {
+        if self.terms.len() == 1 {
+            let t = self.terms.last().unwrap();
+            if t.c != 0 && self.b % t.c == 0 {
+                return Some((t.x, -self.b / t.c));
             }
         }
         None
     }
 
-    fn eval(&self) -> Option<i64> {
-        if self.terms.is_empty() {
-            Some(self.b >> self.d)
-        } else {
-            None
+    fn from_instruction(instr: &Instruction, id_map: impl Fn(&str) -> usize) -> (Linear, Linear) {
+        match &instr.instr {
+            InstructionEnum::At { c } => {
+                let template = |x| Linear::from_var(id_map(&instr.id)).sub(&Linear::from(x));
+                (template(c.x), template(c.y))
+            }
+            InstructionEnum::From { dc, id } => {
+                let template = |v| {
+                    Linear::from_var(id_map(&instr.id))
+                        .sub(&Linear::from_var(id_map(id)))
+                        .sub(&Linear::from(v))
+                };
+                (template(dc.x), template(dc.y))
+            }
+            InstructionEnum::Between { id1, id2 } => {
+                let template = |v| {
+                    Linear::from_var(id_map(&instr.id))
+                        .scale(2)
+                        .sub(&Linear::from_var(id_map(id1)))
+                        .sub(&Linear::from_var(id_map(id2)))
+                        .sub(&Linear::from(v))
+                };
+                (template(0), template(0))
+            }
         }
     }
 
-    fn subst(&mut self, var: usize, value: i64) -> bool {
-        let mut res = false;
-        for i in 0..self.terms.len() {
-            let cur = &mut self.terms[i];
-            if cur.x == var {
-                res = true;
-                self.b += value * cur.c;
-                self.terms.swap_remove(i);
-                break;
+    fn get_var_sub(&self) -> Option<(usize, Linear)> {
+        let mut res = self.clone();
+        if !res.terms.is_empty() {
+            let t = res.terms.pop().unwrap();
+            res.d = 1;
+            if t.c > 0 {
+                res = res.rev();
+            }
+            res = res.div(t.c.abs());
+            return Some((t.x, res));
+        }
+        None
+    }
+
+    fn sub_var(&self, var: usize, expr: &Linear) -> Linear {
+        let mut res = self.clone();
+        if let Some(p) = res.terms.iter().position(|t| t.x == var) {
+            let removed = res.terms.swap_remove(p);
+            res.add(&expr.scale(removed.c).div(res.d))
+        } else {
+            res
+        }
+    }
+
+    fn solve_system(eqs: &mut Vec<Linear>) {
+        for i in 0..eqs.len() {
+            if let Some((var, expr)) = eqs[i].get_var_sub() {
+                for j in 0..eqs.len() {
+                    if j != i {
+                        eqs[j] = eqs[j].sub_var(var, &expr);
+                    }
+                }
             }
         }
-        self.normalize();
-        res
     }
 }
 
@@ -429,71 +405,64 @@ impl Day07 {
         if let Some(c) = dxs[target_index].c {
             return Ok(c);
         }
-        let mut positions: Vec<_> = dxs
+        let Coord { x: basex, y: basey } = instructions
             .iter()
-            .map(|d| d.c.map(|c| LinearCoord::from(&c)))
-            .collect();
-        for i in 0..dxs.len() {
-            if positions[i].is_some() {
-                continue;
-            }
-            positions[i] = Some(LinearCoord::from_var(i));
-            to_visit.push_back(i);
-            let mut to_update: VecDeque<usize> = VecDeque::new();
-            while !to_visit.is_empty() || !to_update.is_empty() {
-                if !to_update.is_empty() {
-                    let head = to_update.pop_front().unwrap();
-                    let sub = positions[head].as_ref().unwrap();
-                    let sub_x = sub.x.eval();
-                    let sub_y = sub.y.eval();
-                    for (index, pos) in &mut positions.iter_mut().enumerate() {
-                        if let Some(pos) = pos {
-                            let mut updated = false;
-                            if let Some(sub_x) = sub_x {
-                                updated |= pos.x.subst(head, sub_x);
-                            }
-                            if let Some(sub_y) = sub_y {
-                                updated |= pos.y.subst(head, sub_y);
-                            }
-                            if updated {
-                                to_update.push_back(index);
-                            }
-                        }
-                    }
-                } else if !to_visit.is_empty() {
-                    let head = to_visit.pop_front().unwrap();
-                    for i in 0..dxs[head].instructions.len() {
-                        let instr = dxs[head].instructions[i];
-                        let (solved, tx, ty) =
-                            resolve_instruction_linear(&instructions[instr], |id| {
-                                &positions[id_map[id]]
-                            });
-                        if let Some((id, c)) = solved {
-                            let index = id_map[id];
-                            to_visit.push_back(index);
-                            positions[index] = Some(c);
-                        }
-                        if let Some(tx) = tx {
-                            to_update.push_back(tx.x);
-                            positions[tx.x].as_mut().unwrap().x = Linear::from(tx.c);
-                        }
-                        if let Some(ty) = ty {
-                            to_update.push_back(ty.x);
-                            positions[ty.x].as_mut().unwrap().y = Linear::from(ty.c);
-                        }
-                    }
+            .filter_map(|i| match &i.instr {
+                InstructionEnum::At { c } => Some(c),
+                _ => None,
+            })
+            .fold(None, |acc, n| {
+                if let Some(Coord { x, y }) = acc {
+                    let x = x.min(n.x);
+                    let y = y.min(n.y);
+                    Some(Coord { x, y })
+                } else {
+                    Some(n.clone())
                 }
-            }
-        }
-        let count = positions.iter().filter(|c| c.is_none()).count();
-        println!("{count} unsolved nodes");
-        
-        if let Some(c) = &positions[target_index]
-            && let (Some(x), Some(y)) = (c.x.eval(), c.y.eval())
-        {
-            Ok(Coord { x, y })
+            })
+            .unwrap();
+        let instructions: Vec<Instruction> = instructions
+            .into_iter()
+            .map(|i| match i.instr {
+                InstructionEnum::At { c } => {
+                    let ni = Instruction {
+                        id: i.id,
+                        instr: InstructionEnum::At {
+                            c: Coord {
+                                x: c.x - basex,
+                                y: c.y - basey,
+                            },
+                        },
+                    };
+                    ni
+                }
+                _ => i,
+            })
+            .collect();
+        let (mut eq_x, mut eq_y): (Vec<_>, Vec<_>) = instructions
+            .iter()
+            .map(|x| Linear::from_instruction(x, |id| id_map[id]))
+            .unzip();
+        Linear::solve_system(&mut eq_x);
+        Linear::solve_system(&mut eq_y);
+        let map_f = |e: Linear| {
+            e.solve().and_then(|(var, expr)| {
+                if var == target_index {
+                    Some(expr)
+                } else {
+                    None
+                }
+            })
+        };
+        let target_x = eq_x.into_iter().filter_map(map_f).next();
+        let target_y = eq_y.into_iter().filter_map(map_f).next();
+        if let (Some(x), Some(y)) = (target_x, target_y) {
+            Ok(Coord {
+                x: x + basex,
+                y: y + basey,
+            })
         } else {
-            Err("X not found".into())
+            Err(format!("{} not found", target).into())
         }
     }
 
@@ -584,5 +553,14 @@ C is between X and B
             SOLVER.unwrapped_solve(EXAMPLE_4, "X".into()),
             Ok(Coord { x: 6, y: 6 })
         )
+    }
+
+    #[test]
+    fn instruction_test() {
+        let mut tmp = Linear::from_var(0);
+        tmp = tmp.scale(2);
+        tmp = tmp.sub(&Linear::from_var(1));
+        tmp = tmp.sub(&Linear::from_var(2));
+        _ = tmp.sub(&Linear::from(0));
     }
 }

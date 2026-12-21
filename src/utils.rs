@@ -3,6 +3,7 @@ use std::error::Error;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::ops::{Rem, Sub};
 
 pub fn custom_not_implemented<T>() -> Result<T, Box<dyn Error>> {
     Err("Not implemented".into())
@@ -35,4 +36,21 @@ pub fn run_wrapper<>(
         e.to_string()
     }));
     Ok(())
+}
+
+pub fn gcd_std<T>(mut a: T, mut b: T) -> T
+where
+    T: Copy + Default + PartialOrd + Rem<Output = T> + Sub<Output = T>,
+{
+    let zero = T::default(); // 0 for all primitive integers
+    while b != zero {
+        let remainder = a % b;
+        a = b;
+        b = remainder;
+    }
+    if a < zero {
+        zero - a
+    } else {
+        a
+    }
 }
